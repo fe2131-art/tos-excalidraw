@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Excalidraw: a hand-drawn whiteboard with a wobbly sun, a squiggle and an arrow. Self-drawn, no trademark. -->
+  <rect x="6" y="8" width="52" height="40" rx="4" fill="#fdfcf8" stroke="#3d3d3d" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M14 22 Q18 16 24 20 Q28 24 24 28 Q18 30 14 24" fill="none" stroke="#e8a13a" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M14 38 Q22 32 30 38 Q38 44 46 36" fill="none" stroke="#6965db" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M46 36 L50 30 M46 36 L52 34" fill="none" stroke="#6965db" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="48" cy="18" r="2.5" fill="#3a9e6e"/>
+  <rect x="10" y="52" width="34" height="5" rx="2.5" fill="#6965db"/>
+  <polygon points="48,50 54,54 48,58" fill="#e8a13a" stroke="#3d3d3d" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>
