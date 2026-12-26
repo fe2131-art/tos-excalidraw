@@ -1,0 +1,353 @@
+# ============================================================
+# Excalidraw 1.0.6 for TOS 7 (#1090)
+# - Upstream: https://github.com/junkerderprovinz/excalidraw
+#   (AGPL-3.0, see upstream-LICENSE.txt; GitHub repo license
+#   field says AGPL-3.0, LICENSE text itself settles it:
+#   34,523 B, sha256
+#   0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0,
+#   the canonical AGPL-3.0 text. The /license API endpoint
+#   returns spdx_id null for this repo, so the file text is
+#   the authority. No carve-out, no commercial licence. The
+#   Excalidraw app itself is MIT -- see
+#   research/terramaster-apps-1090.md section 2.)
+#   Image definition is the wrapper repo itself
+#   (Dockerfile, built by .github/workflows/build.yml for
+#   linux/amd64, linux/arm64; push to
+#   docker.io/junkerderprovinz/excalidraw AND
+#   ghcr.io/junkerderprovinz/excalidraw on vX.Y.Z tags --
+#   this is the wrapper project's own official image, not a
+#   third-party mirror. The repo pins the upstream app commit
+#   (EXCALIDRAW_SHA=0d0121807d4ba7ec50b87f70f2cfcb9dc8817a91)
+#   and rebuilds it from source; it does not republish
+#   someone else's binary.)
+# - Image: junkerderprovinz/excalidraw:1.0.6 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-27:
+#   amd64 94,439,020 B
+#   sha256:454671056ca254a0a957a4b0524ebca432f009fd374ed97f9ec97a6f7e2830d9,
+#   arm64 94,079,514 B
+#   sha256:3fa280b2815b458805aac1021894216c590cba67f903e550aa145082cbd10411;
+#   manifest index sha256:3489f8e6efe5063687ed994931ff077ec1d755fc78289d76e2c8cfe069aa212a.
+#   The version tag 1.0.6 is pinned; latest is prohibited
+#   (latest currently points at the same digest, but that is
+#   not a promise). NOTE: edge / sha-20f1262 (2026-12-24) is
+#   a NEWER build (index sha256:881f9913...) with no semver
+#   tag yet; v1.0.6 is still the latest release/tag. Re-check
+#   for a 1.0.7 before submitting.
+#   GitHub release v1.0.6 (2026-12-06, not a prerelease);
+#   the Hub tag was pushed 2026-12-21 -- no DRIFT. Repo has
+#   3 stars; main was pushed 2026-12-25, development is
+#   ongoing.
+# - License: AGPL-3.0 (wrapper repo; the Excalidraw app
+#   itself is MIT).
+# - Single container, ONE published port: nginx on 8443
+#   (HTTPS) inside, 19704 on the NAS (the x-app-meta web
+#   port). HTTPS only from the outside: live collaboration
+#   needs a secure context (crypto.subtle), so the container
+#   serves HTTPS with a self-signed certificate it generates
+#   on first start and keeps in /config. HTTP 8080 stays
+#   inside the container (single-user case) and is NOT
+#   published. The server listens on 0.0.0.0 (nginx) with
+#   the store on 127.0.0.1:8081 and the room server on
+#   127.0.0.1:8082.
+# - Non-root: the image declares NO user (root by default),
+#   so this package repeats user "1000:1000" (verify wants
+#   user: explicit). The image ships a node user (uid 1000);
+#   every shipped file is world-readable/executable, and the
+#   only writable places are /config and /tmp. Do NOT use
+#   65532:65532 here: that uid does not exist in this image
+#   (it is a Docker Hardened Image convention, not this
+#   image's). No root_exemption is needed: the package runs
+#   fully non-root, so V1 does not apply.
+# - Why the stock start.sh cannot run as uid 1000 (TWO
+#   independent reasons -- fixing only one does not help):
+#   (1) nginx binds 80/443 (privileged ports). Docker grants
+#   CAP_NET_BIND_SERVICE only to root processes; a non-root
+#   process execing a binary without file capabilities gets
+#   none, and the Alpine nginx binary ships no file caps
+#   (boot-check Phase D confirms with getcap). (2) start.sh
+#   runs patch_switch, which does sed -i on
+#   /usr/share/nginx/html -- root-owned 644 files in a
+#   root-owned 755 tree. patch-spa.py GUARANTEES the two
+#   switchable hosts are present in the build (the build
+#   fails otherwise), so grep -rl always finds files and
+#   sed -i always fails EACCES as uid 1000; the failing
+#   while loop is the pipeline's last command, so set -eu
+#   kills the script. The wrapper below absorbs both: it
+#   copies the SPA to /tmp (writable) and patches the copy,
+#   and it generates its own nginx.conf listening on
+#   8080/8443 with pid/log/temp paths under /tmp.
+# - D18 fallback (live dir): the stock entrypoint writes to
+#   /config unconditionally at startup (certificate
+#   generation, store.sqlite creation). If the TOS review lab
+#   creates appdata root-owned, uid 1000 cannot write and
+#   the container dies before serving anything. The wrapper
+#   therefore probes writability of /config with a touch
+#   probe and, when it is not writable, moves BOTH the
+#   certificate and the database to /tmp/excalidraw-live
+#   (STORE_DB env + ssl_certificate paths in the generated
+#   nginx.conf), importing readable existing store.sqlite /
+#   cert.pem / key.pem file-by-file with chmod 600 right
+#   after the copy. No directory is copied (the cp -a mode
+#   trap of 2026-12-20 cannot fire); readable existing files
+#   are imported file-by-file. On a normal install /config
+#   is writable and the fallback never fires. WARNING: the
+#   same live-dir fallback drew F2/F8 in Tile38 -2, Pluton
+#   -2 and GOFF -3 (2026-12-23), so this fallback is a
+#   Phase C decision point in the boot check: if the
+#   fallback itself breaks startup, redesign before
+#   submitting.
+# - Auth (S4): NONE. Excalidraw has no login, accounts or
+#   passwords by design. Drawings are encrypted in the
+#   browser before storage (the key rides in the URL
+#   fragment, which browsers never send to a server), so the
+#   store holds ciphertext it cannot read. Anyone on the LAN
+#   who opens the URL can draw; a shared link opens that
+#   drawing. The .lang / Remarks disclose the no-login,
+#   LAN-only shape.
+# - Telemetry (C8): no telemetry, no update check, no
+#   external calls by default. Fonts are served from this
+#   image and the analytics script is removed at build time
+#   (patch-spa.py build gate: the build FAILS if any of
+#   digitaloceanspaces / simpleanalytics / json.excalidraw.com
+#   / oss-collab.excalidraw.com / firestore.googleapis.com /
+#   firebaseio.com survives). The shape library
+#   (libraries.excalidraw.com) and text-to-diagram
+#   (oss-ai.excalidraw.com) are off in this package
+#   (ENABLE_LIBRARY=false, ENABLE_AI=false); they would
+#   contact Excalidraw's servers only if enabled. The Go
+#   store makes no outbound calls (backend/main.go, 208
+#   lines); the room server only relays between browsers.
+# - Healthcheck: the image ships one (sh -c wget
+#   http://127.0.0.1/, interval 30s, timeout 5s, start
+#   period 20s), but it probes HTTP port 80, which this
+#   package does not listen on. The compose below REPLACES
+#   it with an HTTPS probe on 8443 (wget
+#   --no-check-certificate, self-signed cert). Not a
+#   --version probe. The compose adds a 60s start-period
+#   because the first start copies the SPA, generates a
+#   certificate and waits for the room server; the boot
+#   check measures the real first-start time and the
+#   start-period is adjusted here (compose-side override)
+#   if 60s proves wrong.
+# - HOME: the image config sets no HOME env var, and the
+#   node user's home is /home/node (see /etc/passwd in the
+#   image). Go / Node / nginx / openssl are not expected to
+#   need HOME, but that is UNMEASURED: boot-check Phase D
+#   runs with HOME unset (close to the TOS default) and, if
+#   startup fails there, the fix is to add HOME=/tmp to the
+#   environment below (writable; /config cannot be used
+#   because D18 may make it unwritable).
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /config by design, and the
+#   wrapper writes to /tmp by design).
+# - Volumes: ONE mount, under the TOS appdata tree.
+#   /config holds the SQLite DB (store.sqlite: shared
+#   scenes, live-session scenes, pasted images) and the
+#   self-signed certificate (cert.pem / key.pem, 10 years).
+#   Back up /config to back up everything.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: junkerderprovinz/excalidraw:1.0.6
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    # Shape library and text-to-diagram OFF in this package
+    # (they would contact libraries.excalidraw.com /
+    # oss-ai.excalidraw.com; the wrapper rewrites them to
+    # local /disabled/ paths). TZ is UTC; the image default
+    # is Etc/UTC, same thing.
+    environment:
+      - TZ=UTC
+      - ENABLE_LIBRARY=false
+      - ENABLE_AI=false
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/config:/config
+    ports:
+      - "19704:8443"
+    # Wrapper entrypoint (sh -c under tini, which stays PID 1).
+    # It (1) touch-probes writability of /config, (2) when
+    # /config is not writable, moves the certificate and the
+    # database to a live dir under /tmp (D18; data in the live
+    # dir does not survive a container recreation), importing
+    # readable existing store.sqlite / cert.pem / key.pem
+    # file-by-file with chmod 600 right after the copy,
+    # (3) generates the self-signed certificate if missing
+    # (same openssl parameters as the stock start.sh),
+    # (4) copies the SPA to /tmp and runs patch_switch on the
+    # copy (the stock start.sh runs sed -i on root-owned
+    # /usr/share/nginx/html, which fails EACCES as uid 1000
+    # and kills the script under set -e), (5) generates its
+    # own nginx.conf in /tmp listening on 8080/8443 (uid 1000
+    # cannot bind 80/443) with pid/log/temp paths under /tmp,
+    # then (6) starts the store, the room server and nginx
+    # exactly like the stock start.sh and supervises the
+    # three with the same kill -0 poll loop.
+    entrypoint:
+      - /sbin/tini
+      - --
+      - /bin/sh
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        set -eu
+        log() { printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"; }
+        CONFIG_DIR=/config
+        LIVE=/tmp/excalidraw-live
+        HTML=/tmp/excalidraw-html
+        SERVER_CONF=/tmp/excalidraw-server.conf
+        NGINX_CONF=/tmp/excalidraw-nginx.conf
+        NGINX_TMP=/tmp/excalidraw-nginx-tmp
+        CERT=/config/cert.pem
+        KEY=/config/key.pem
+        STORE_DB=${STORE_DB:-/config/store.sqlite}
+        HTTP_PORT=${HTTP_PORT:-8080}
+        HTTPS_PORT=${HTTPS_PORT:-8443}
+        # NOTE: the probe must use `touch` (an external command),
+        # not `: >` on the special builtin `:`. Under `set -e`,
+        # a failed redirection on `:` kills the whole wrapper --
+        # exactly on the D18 path the fallback exists for
+        # (wave235 run 1: the wrapper died at the probe with
+        # "can't create /config/.excalidraw-write-probe" and no
+        # WARNING / live dir ever appeared).
+        writable() { touch "$1/.excalidraw-write-probe" 2>/dev/null && rm -f "$1/.excalidraw-write-probe"; }
+        import_file() {
+          if [ -f "$1" ] && [ ! -e "$2" ]; then cp "$1" "$2" && chmod 600 "$2" || log "WARNING: could not import $1"; fi
+        }
+        mkdir -p "$CONFIG_DIR" 2>/dev/null || true
+        if writable "$CONFIG_DIR"; then
+          log "using /config for certificate and database"
+        else
+          log "WARNING: /config is not writable (TOS appdata root-owned?); using live dir $LIVE -- drawings and certificate will not survive a container recreation"
+          mkdir -p "$LIVE"
+          import_file "$CONFIG_DIR/store.sqlite" "$LIVE/store.sqlite"
+          import_file "$CONFIG_DIR/cert.pem" "$LIVE/cert.pem"
+          import_file "$CONFIG_DIR/key.pem" "$LIVE/key.pem"
+          CERT="$LIVE/cert.pem"
+          KEY="$LIVE/key.pem"
+          STORE_DB="$LIVE/store.sqlite"
+        fi
+        export STORE_DB
+        if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
+          log "no certificate in $(dirname "$CERT"), generating a self-signed one (valid 10 years)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout "$KEY" -out "$CERT" -subj "/CN=excalidraw" -addext "subjectAltName=DNS:excalidraw,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+          chmod 600 "$KEY"
+        fi
+        # SPA copy: the stock start.sh runs sed -i on
+        # /usr/share/nginx/html, which is root-owned and
+        # unwritable for uid 1000 (set -e would kill the
+        # script). Patch the writable copy instead;
+        # patch-spa.py guarantees the two switchable hosts
+        # are present in the build.
+        rm -rf "$HTML"
+        cp -a /usr/share/nginx/html "$HTML"
+        chmod -R u+w "$HTML"
+        patch_switch() {
+          case "$2" in
+            true|TRUE|yes|1|on) log "$1: on, this browser will contact $3"; return 0 ;;
+          esac
+          if grep -rl "$3" "$HTML" >/dev/null 2>&1; then
+            grep -rl "$3" "$HTML" 2>/dev/null | while read -r f; do sed -i "s#https://${3}#${4}#g" "$f"; done
+            log "$1: off, requests stay on this server"
+          else
+            log "$1: WARNING, $3 not found in the build, switch had nothing to do"
+          fi
+        }
+        patch_switch "shape library" "${ENABLE_LIBRARY:-false}" "libraries.excalidraw.com" "/disabled/library"
+        patch_switch "text to diagram" "${ENABLE_AI:-false}" "oss-ai.excalidraw.com" "/disabled/ai"
+        # nginx on unprivileged ports: uid 1000 cannot bind
+        # 80/443 (no file capabilities on the Alpine nginx
+        # binary; Docker grants CAP_NET_BIND_SERVICE only to
+        # root). Generate a self-contained config (no include
+        # of /etc/nginx/http.d/*.conf, which would add a
+        # second server on 80/443) with pid/log/temp paths
+        # under /tmp. The upstreams are rewritten to the
+        # effective STORE_ADDR / ROOM_PORT: the stock conf
+        # hardcodes 8081/8082, so moving the backends without
+        # moving the proxy would silently send /api/v2/ and
+        # /socket.io/ to whatever else listens on 8081/8082
+        # (wave235 run 1: the host's own service answered
+        # POST /api/v2/scenes with 405).
+        mkdir -p "$NGINX_TMP/client_body" "$NGINX_TMP/proxy" "$NGINX_TMP/fastcgi" "$NGINX_TMP/uwsgi" "$NGINX_TMP/scgi" "$NGINX_TMP/logs"
+        sed -e "s/listen 80 /listen $HTTP_PORT /" \
+            -e "s/listen 443 ssl /listen $HTTPS_PORT ssl /" \
+            -e "s#server 127.0.0.1:8081;#server ${STORE_ADDR:-127.0.0.1:8081};#" \
+            -e "s#server 127.0.0.1:8082;#server 127.0.0.1:${ROOM_PORT:-8082};#" \
+            -e "s#ssl_certificate[[:space:]]*/config/cert.pem;#ssl_certificate     $CERT;#" \
+            -e "s#ssl_certificate_key[[:space:]]*/config/key.pem;#ssl_certificate_key $KEY;#" \
+            -e "s#root[[:space:]]*/usr/share/nginx/html;#root $HTML;#" \
+            /etc/nginx/http.d/excalidraw.conf > "$SERVER_CONF"
+        cat > "$NGINX_CONF" <<'EOF'
+        worker_processes 1;
+        pid /tmp/excalidraw-nginx.pid;
+        error_log /tmp/excalidraw-nginx-error.log warn;
+        events { worker_connections 1024; }
+        http {
+          include /etc/nginx/mime.types;
+          default_type application/octet-stream;
+          client_body_temp_path /tmp/excalidraw-nginx-tmp/client_body;
+          proxy_temp_path /tmp/excalidraw-nginx-tmp/proxy;
+          fastcgi_temp_path /tmp/excalidraw-nginx-tmp/fastcgi;
+          uwsgi_temp_path /tmp/excalidraw-nginx-tmp/uwsgi;
+          scgi_temp_path /tmp/excalidraw-nginx-tmp/scgi;
+          access_log off;
+          include /tmp/excalidraw-server.conf;
+        }
+        EOF
+        # The store: one static binary with SQLite in /config
+        # (or the live dir when /config is not writable).
+        log "store on ${STORE_ADDR:-127.0.0.1:8081}, database $STORE_DB"
+        excalidraw-store &
+        STORAGE_PID=$!
+        export PORT="${ROOM_PORT:-8082}"
+        log "room server on :${PORT}"
+        node /opt/room/dist/index.js &
+        ROOM_PID=$!
+        # Wait for the room server before nginx starts, so the
+        # first request cannot land on a socket nobody listens to.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          if wget -q -O /dev/null "http://127.0.0.1:${PORT}/" 2>/dev/null; then break; fi
+          sleep 1
+        done
+        # -p sets the prefix so nginx's pre-config default
+        # error log resolves under /tmp (no "could not open
+        # error log ... /var/lib/nginx/logs/error.log (13:
+        # Permission denied)" alert in the log). The trap
+        # must kill nginx too: killing only store+room leaves
+        # nginx holding the ports (wave235 run 1: Phase B's
+        # probe still answered 200 after the stop, and Phase
+        # G tested a stale server).
+        trap 'kill "$STORAGE_PID" "$ROOM_PID" "$NGINX_PID" 2>/dev/null' TERM INT
+        nginx -t -p "$NGINX_TMP" -c "$NGINX_CONF" || { log "nginx config test failed, stopping"; kill "$STORAGE_PID" "$ROOM_PID" 2>/dev/null || true; exit 1; }
+        log "EXCALIDRAW IS READY  ->  https://<host>:${HTTPS_PORT}  (HTTP also served on :${HTTP_PORT} inside the container)"
+        nginx -p "$NGINX_TMP" -c "$NGINX_CONF" -g 'daemon off;' &
+        NGINX_PID=$!
+        # Any of the three going down takes the container down,
+        # so a half-working whiteboard (drawing fine, sharing
+        # quietly broken) turns into a restart instead of a
+        # mystery. A poll, because busybox ash has no `wait -n`.
+        while kill -0 "$STORAGE_PID" 2>/dev/null \
+           && kill -0 "$ROOM_PID" 2>/dev/null \
+           && kill -0 "$NGINX_PID" 2>/dev/null; do
+          sleep 5
+        done
+        log "one of store, room or nginx exited, stopping the container"
+        kill "$STORAGE_PID" "$ROOM_PID" "$NGINX_PID" 2>/dev/null || true
+        exit 1
+        # WRAPPER-END
+    # Healthcheck: REPLACES the image's own probe (which hits
+    # HTTP port 80). This one hits the published HTTPS entry
+    # with --no-check-certificate (self-signed cert).
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19704
+    protocol: https
